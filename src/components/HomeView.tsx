@@ -5,13 +5,10 @@ import {
   MapPin,
   RotateCcw,
   Search,
-  ShieldCheck,
-  Store,
-  Truck,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useApp, type PortalTab } from '../context/AppContext';
+import { useApp } from '../context/AppContext';
 import { formatKES } from '../shared/domain';
 import { cn } from '../utils/cn';
 import { MenuItemCard, RestaurantCard } from './Cards';
@@ -42,7 +39,6 @@ export function HomeView() {
     menuItems,
     orders,
     setActiveSection,
-    setActivePortal,
     setActiveRestaurant,
     setActiveProduct,
     addToCart,
@@ -50,11 +46,6 @@ export function HomeView() {
   } = useApp();
 
   const [searchFocused, setSearchFocused] = useState(false);
-
-  const openPortal = (portal: PortalTab) => {
-    setActivePortal(portal);
-    setActiveSection('portals');
-  };
 
   const restaurantMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -160,7 +151,7 @@ export function HomeView() {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-10 pb-24 md:pb-14">
-      {/* Greeting, Delivery Location Selector & Workspace Portal Bar */}
+      {/* Greeting & Delivery Location Selector */}
       <section className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-[#615F59]">
@@ -184,35 +175,6 @@ export function HomeView() {
               ))}
             </select>
           </div>
-        </div>
-
-        {/* Workspace Portals Toolbar (outside Top Bar per contract) */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs text-[#615F59] mr-1">Operator Portals:</span>
-          <button
-            type="button"
-            onClick={() => openPortal('restaurant')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg bg-white border border-[#E6E4DF] text-xs font-medium text-[#141413] hover:border-[#141413] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Store className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>Restaurant</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openPortal('rider')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg bg-white border border-[#E6E4DF] text-xs font-medium text-[#141413] hover:border-[#141413] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Truck className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>Rider</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openPortal('admin')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg bg-white border border-[#E6E4DF] text-xs font-medium text-[#141413] hover:border-[#141413] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>Admin</span>
-          </button>
         </div>
       </section>
 

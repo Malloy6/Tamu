@@ -1,15 +1,30 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import dotenv from 'dotenv';
 import express, { type Response } from 'express';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import {
   calculateCartTotals,
+  calculateDistanceKm,
   canTransitionOrderStatus,
+  isValidImageUrlOrPath,
   normalizeKenyanPhone,
   ORDER_STAGE_META,
+  validatePortalRegistrationInput,
 } from './src/shared/domain.ts';
-import type { CartItem, Order, OrderStatus, PaymentMethod } from './src/shared/types.ts';
+import type {
+  CartItem,
+  FoodCategorySlug,
+  LatLngCoords,
+  MenuItem,
+  Order,
+  OrderStatus,
+  PaymentMethod,
+  Restaurant,
+  RiderProfile,
+  UserRole,
+} from './src/shared/types.ts';
 import {
   hashPassword,
   optionalAuth,
@@ -36,11 +51,84 @@ function broadcastOrderUpdate(order: Order): void {
   }
 }
 
+const UPLOADS_DIR = path.resolve(process.cwd(), '.data', 'uploads');
+
+function sanitizeCoordinates(raw: unknown): LatLngCoords | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as { lat?: unknown; lng?: unknown };
+  if (
+    typeof candidate.lat === 'number' &&
+    typeof candidate.lng === 'number' &&
+    Number.isFinite(candidate.lat) &&
+    Number.isFinite(candidate.lng) &&
+    candidate.lat >= -90 &&
+    candidate.lat <= 90 &&
+    candidate.lng >= -180 &&
+    candidate.lng <= 180
+  ) {
+    return {
+      lat: Number(candidate.lat.toFixed(6)),
+      lng: Number(candidate.lng.toFixed(6)),
+    };
+  }
+  return undefined;
+}
+
 async function startServer(): Promise<void> {
+  await store.initStorage();
+
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
   app.use(optionalAuth);
+
+  // --- Safe Static & Authenticated Image Upload Serving ---
+  app.get('/api/uploads/:filename', (req, res) => {
+    const { filename } = req.params;
+    if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp)$/i.test(filename)) {
+      res.status(400).json({ error: 'Invalid filename.' });
+      return;
+    }
+    const targetPath = path.join(UPLOADS_DIR, filename);
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).json({ error: 'Image not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(targetPath);
+  });
+
+  app.post(
+    '/api/uploads/image',
+    requireAuth,
+    requireRole('admin', 'restaurant'),
+    (req, res) => {
+      const { dataUrl } = req.body as { dataUrl?: string };
+      if (typeof dataUrl !== 'string') {
+        res.status(400).json({ error: 'Image dataUrl is required.' });
+        return;
+      }
+      const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(
+        dataUrl.trim(),
+      );
+      if (!match) {
+        res.status(400).json({ error: 'Only PNG, JPEG, or WEBP images are supported.' });
+        return;
+      }
+      const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+      const buffer = Buffer.from(match[2], 'base64');
+      if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+        res.status(400).json({ error: 'Uploaded image must be under 2 MB.' });
+        return;
+      }
+      if (!fs.existsSync(UPLOADS_DIR)) {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      }
+      const safeFilename = `${crypto.randomUUID()}.${ext}`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, safeFilename), buffer);
+      res.status(201).json({ imageUrl: `/api/uploads/${safeFilename}` });
+    },
+  );
 
   // --- Public Catalog & Discovery ---
   app.get('/api/bootstrap', (_req, res) => {
@@ -131,7 +219,11 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/auth/login', (req, res) => {
-    const { email, password } = req.body as { email?: string; password?: string };
+    const { email, password, expectedRole } = req.body as {
+      email?: string;
+      password?: string;
+      expectedRole?: UserRole;
+    };
     if (!email?.trim() || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
@@ -140,6 +232,12 @@ async function startServer(): Promise<void> {
     const account = store.getState().accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
     if (!account || !verifyPassword(password, account.passwordHash)) {
       res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    if (expectedRole && account.role !== expectedRole && account.role !== 'admin') {
+      res.status(403).json({
+        error: `This email belongs to a ${account.role} account. Sign in with a ${expectedRole} account or register one below.`,
+      });
       return;
     }
     const authUser = {
@@ -155,57 +253,161 @@ async function startServer(): Promise<void> {
     res.json({ user: authUser, token });
   });
 
-  app.post('/api/auth/portal-session', (req, res) => {
-    const { role, restaurantId, riderId } = req.body as {
+  app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
+    res.json({ user: req.authUser });
+  });
+
+  app.get('/api/auth/portal-directory', (_req, res) => {
+    const state = store.getState();
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    res.json({
+      restaurants: state.restaurants.map((r) => ({
+        id: r.id,
+        name: r.name,
+        estate: r.estate,
+      })),
+      riders: state.riders.map((r) => ({
+        id: r.id,
+        name: r.name,
+        plateNumber: r.plateNumber,
+        zone: r.zone,
+      })),
+      counts: {
+        restaurantAccounts: state.accounts.filter((a) => a.role === 'restaurant').length,
+        riderAccounts: state.accounts.filter((a) => a.role === 'rider').length,
+        adminConfigured: Boolean(envPasscode || state.adminPasscodeHash),
+      },
+    });
+  });
+
+  app.post('/api/auth/register-portal', (req, res) => {
+    const {
+      role,
+      name,
+      email,
+      phone,
+      password,
+      restaurantId,
+      riderId,
+      vehicleType,
+      plateNumber,
+      zone,
+    } = req.body as {
       role?: string;
+      name?: string;
+      email?: string;
+      phone?: string;
+      password?: string;
       restaurantId?: string;
       riderId?: string;
+      vehicleType?: 'Motorbike' | 'Electric Bike';
+      plateNumber?: string;
+      zone?: string;
     };
+
+    const validation = validatePortalRegistrationInput({
+      role: role || '',
+      name,
+      email,
+      phone,
+      password,
+      restaurantId,
+      riderId,
+      plateNumber,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
     const state = store.getState();
+    const normalizedEmail = email!.trim().toLowerCase();
+    if (state.accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+      res.status(409).json({ error: 'An account with this email already exists. Switch to Sign In.' });
+      return;
+    }
 
     if (role === 'restaurant') {
-      const rest =
-        state.restaurants.find((r) => r.id === restaurantId) || state.restaurants[0];
-      const authUser = {
-        id: `partner-${rest.id}`,
-        name: `${rest.name} Kitchen`,
-        email: `kitchen@${rest.slug}.co.ke`,
-        phone: '+254 700 220 110',
+      const rest = state.restaurants.find((r) => r.id === restaurantId);
+      if (!rest) {
+        res.status(400).json({ error: 'Selected partner kitchen does not exist.' });
+        return;
+      }
+      const id = `partner-${crypto.randomBytes(4).toString('hex')}`;
+      const account = {
+        id,
+        name: name!.trim(),
+        email: normalizedEmail,
+        phone: validation.formattedPhone!,
+        passwordHash: hashPassword(password!),
         role: 'restaurant' as const,
         restaurantId: rest.id,
       };
-      res.json({ user: authUser, token: signSessionToken(authUser) });
-      return;
-    }
+      state.accounts.push(account);
+      store.save();
 
-    if (role === 'rider') {
-      const rider = state.riders.find((r) => r.id === riderId) || state.riders[0];
       const authUser = {
-        id: rider.id,
-        name: rider.name,
-        email: `${rider.id}@riders.tamu.co.ke`,
-        phone: rider.phone,
-        role: 'rider' as const,
-        riderId: rider.id,
+        id: account.id,
+        name: account.name,
+        email: account.email,
+        phone: account.phone,
+        role: 'restaurant' as const,
+        restaurantId: rest.id,
       };
-      res.json({ user: authUser, token: signSessionToken(authUser) });
+      res.status(201).json({ user: authUser, token: signSessionToken(authUser) });
       return;
     }
 
-    if (role === 'customer') {
-      const cust = state.customers[0];
-      const authUser = {
-        id: cust.id,
-        name: cust.name,
-        email: cust.email,
-        phone: cust.phone,
-        role: 'customer' as const,
-      };
-      res.json({ user: authUser, token: signSessionToken(authUser) });
+    // role === 'rider'
+    let linkedRider = riderId
+      ? state.riders.find((r) => r.id === riderId)
+      : undefined;
+    if (riderId && !linkedRider) {
+      res.status(400).json({ error: 'Selected courier profile was not found.' });
       return;
     }
+    if (!linkedRider) {
+      const newRiderId = `rider-${crypto.randomBytes(4).toString('hex')}`;
+      const createdRider: RiderProfile = {
+        id: newRiderId,
+        name: name!.trim(),
+        phone: validation.formattedPhone!,
+        vehicleType: vehicleType === 'Electric Bike' ? 'Electric Bike' : 'Motorbike',
+        plateNumber: plateNumber!.trim().toUpperCase(),
+        isOnline: true,
+        zone: zone?.trim() || 'Kilimani · Westlands',
+        rating: 4.9,
+        completedDeliveries: 0,
+        todayEarningsKES: 0,
+        totalEarningsKES: 0,
+        currentLocation: { lat: -1.2898, lng: 36.7879 },
+      };
+      state.riders.push(createdRider);
+      linkedRider = createdRider;
+    }
 
-    res.status(403).json({ error: 'Role requires dedicated authentication.' });
+    const id = `acct-${crypto.randomBytes(4).toString('hex')}`;
+    const account = {
+      id,
+      name: name!.trim(),
+      email: normalizedEmail,
+      phone: validation.formattedPhone!,
+      passwordHash: hashPassword(password!),
+      role: 'rider' as const,
+      riderId: linkedRider.id,
+    };
+    state.accounts.push(account);
+    store.save();
+
+    const authUser = {
+      id: account.id,
+      name: account.name,
+      email: account.email,
+      phone: account.phone,
+      role: 'rider' as const,
+      riderId: linkedRider.id,
+    };
+    res.status(201).json({ user: authUser, token: signSessionToken(authUser) });
   });
 
   // --- Admin Auth (First-Run Claim or ENV Passcode) ---
@@ -334,6 +536,8 @@ async function startServer(): Promise<void> {
           town: string;
           estate: string;
           streetDetails: string;
+          coordinates?: LatLngCoords;
+          placeId?: string;
         };
         deliveryInstructions?: string;
         paymentMethod?: PaymentMethod;
@@ -426,6 +630,13 @@ async function startServer(): Promise<void> {
         };
       }
 
+      const dropoffCoordinates =
+        sanitizeCoordinates(deliveryAddress.coordinates) ||
+        zone?.coordinates ||
+        firstRestaurant.coordinates;
+      const pickupCoordinates = firstRestaurant.coordinates;
+      const distanceKm = calculateDistanceKm(pickupCoordinates, dropoffCoordinates);
+
       const newOrder: Order = {
         id: orderId,
         orderNumber,
@@ -455,7 +666,12 @@ async function startServer(): Promise<void> {
           town: deliveryAddress.town || 'Nairobi',
           estate: deliveryAddress.estate,
           streetDetails: deliveryAddress.streetDetails.trim(),
+          coordinates: dropoffCoordinates,
+          placeId: typeof deliveryAddress.placeId === 'string' ? deliveryAddress.placeId : undefined,
         },
+        pickupCoordinates,
+        dropoffCoordinates,
+        distanceKm,
         deliveryInstructions: deliveryInstructions?.trim() || 'Call on arrival',
         subtotalKES: totals.subtotalKES,
         deliveryFeeKES: totals.deliveryFeeKES,
@@ -614,6 +830,7 @@ async function startServer(): Promise<void> {
           order.riderName = rider.name;
           order.riderPhone = rider.phone;
           order.riderPlate = rider.plateNumber;
+          order.riderCoordinates = rider.currentLocation || order.pickupCoordinates;
           order.status = 'rider_assigned';
           order.timeline.push({
             status: 'rider_assigned',
@@ -627,6 +844,42 @@ async function startServer(): Promise<void> {
       store.save();
       broadcastOrderUpdate(order);
       res.json({ order });
+    },
+  );
+
+  app.patch(
+    '/api/restaurant/profile',
+    requireAuth,
+    requireRole('restaurant', 'admin'),
+    (req: AuthedRequest, res) => {
+      const state = store.getState();
+      const targetRestId =
+        req.authUser?.role === 'restaurant'
+          ? req.authUser.restaurantId
+          : (req.body.restaurantId as string | undefined);
+      const rest = state.restaurants.find((r) => r.id === targetRestId);
+      if (!rest) {
+        res.status(404).json({ error: 'Restaurant not found.' });
+        return;
+      }
+      const { isOpen, etaMinutes, promoLabel, description, address, imageUrl } = req.body as {
+        isOpen?: boolean;
+        etaMinutes?: string;
+        promoLabel?: string;
+        description?: string;
+        address?: string;
+        imageUrl?: string;
+      };
+      if (typeof isOpen === 'boolean') rest.isOpen = isOpen;
+      if (typeof etaMinutes === 'string' && etaMinutes.trim()) rest.etaMinutes = etaMinutes.trim();
+      if (typeof promoLabel === 'string') rest.promoLabel = promoLabel.trim() || undefined;
+      if (typeof description === 'string' && description.trim()) rest.description = description.trim();
+      if (typeof address === 'string' && address.trim()) rest.address = address.trim();
+      if (typeof imageUrl === 'string' && isValidImageUrlOrPath(imageUrl)) {
+        rest.imageUrl = imageUrl.trim();
+      }
+      store.save();
+      res.json({ restaurant: rest });
     },
   );
 
@@ -649,16 +902,43 @@ async function startServer(): Promise<void> {
         res.status(403).json({ error: 'Item belongs to another restaurant.' });
         return;
       }
-      const { priceKES, isAvailable } = req.body as {
-        priceKES?: number;
-        isAvailable?: boolean;
-      };
+      const {
+        name,
+        description,
+        category,
+        priceKES,
+        originalPriceKES,
+        imageUrl,
+        isAvailable,
+        prepTimeMinutes,
+        isBestSeller,
+        isRecommended,
+        isSpecialOffer,
+      } = req.body as Partial<MenuItem>;
+      if (typeof name === 'string' && name.trim()) item.name = name.trim();
+      if (typeof description === 'string' && description.trim()) item.description = description.trim();
+      if (typeof category === 'string' && (category as string) !== 'all') {
+        item.category = category as Exclude<FoodCategorySlug, 'all'>;
+      }
       if (typeof priceKES === 'number' && priceKES >= 50) {
         item.priceKES = Math.round(priceKES);
       }
-      if (typeof isAvailable === 'boolean') {
-        item.isAvailable = isAvailable;
+      if (typeof originalPriceKES === 'number' && originalPriceKES > 0) {
+        item.originalPriceKES = Math.round(originalPriceKES);
+      } else if (originalPriceKES === null || originalPriceKES === 0) {
+        item.originalPriceKES = undefined;
       }
+      if (typeof imageUrl === 'string' && isValidImageUrlOrPath(imageUrl)) {
+        item.imageUrl = imageUrl.trim();
+      }
+      if (typeof isAvailable === 'boolean') item.isAvailable = isAvailable;
+      if (typeof prepTimeMinutes === 'number' && prepTimeMinutes >= 5) {
+        item.prepTimeMinutes = Math.round(prepTimeMinutes);
+      }
+      if (typeof isBestSeller === 'boolean') item.isBestSeller = isBestSeller;
+      if (typeof isRecommended === 'boolean') item.isRecommended = isRecommended;
+      if (typeof isSpecialOffer === 'boolean') item.isSpecialOffer = isSpecialOffer;
+
       store.save();
       res.json({ menuItem: item });
     },
@@ -670,12 +950,30 @@ async function startServer(): Promise<void> {
     requireRole('restaurant', 'admin'),
     (req: AuthedRequest, res) => {
       const state = store.getState();
-      const { restaurantId, name, description, category, priceKES } = req.body as {
+      const {
+        restaurantId,
+        name,
+        description,
+        category,
+        priceKES,
+        originalPriceKES,
+        imageUrl,
+        prepTimeMinutes,
+        isBestSeller,
+        isRecommended,
+        isSpecialOffer,
+      } = req.body as {
         restaurantId?: string;
         name?: string;
         description?: string;
         category?: string;
         priceKES?: number;
+        originalPriceKES?: number;
+        imageUrl?: string;
+        prepTimeMinutes?: number;
+        isBestSeller?: boolean;
+        isRecommended?: boolean;
+        isSpecialOffer?: boolean;
       };
       const targetRestId =
         req.authUser?.role === 'restaurant' ? req.authUser.restaurantId : restaurantId;
@@ -685,27 +983,66 @@ async function startServer(): Promise<void> {
         return;
       }
       if (!name?.trim() || !priceKES || priceKES < 50) {
-        res.status(400).json({ error: 'Dish name and valid KES price are required.' });
+        res.status(400).json({ error: 'Dish name and valid KES price (>= 50) are required.' });
         return;
       }
-      const newItem = {
+      const chosenCategory = (
+        category && category !== 'all' ? category : rest.categories[0] || 'grilled'
+      ) as Exclude<FoodCategorySlug, 'all'>;
+
+      const newItem: MenuItem = {
         id: `item-${crypto.randomBytes(4).toString('hex')}`,
         restaurantId: rest.id,
         name: name.trim(),
         description: description?.trim() || 'Freshly prepared chef signature dish.',
-        category: (category || rest.categories[0] || 'grilled') as any,
+        category: chosenCategory,
         priceKES: Math.round(priceKES),
-        imageUrl: rest.imageUrl,
+        originalPriceKES:
+          typeof originalPriceKES === 'number' && originalPriceKES > priceKES
+            ? Math.round(originalPriceKES)
+            : undefined,
+        imageUrl: imageUrl && isValidImageUrlOrPath(imageUrl) ? imageUrl.trim() : rest.imageUrl,
         isAvailable: true,
-        isRecommended: true,
-        prepTimeMinutes: 20,
+        isBestSeller: Boolean(isBestSeller),
+        isRecommended: isRecommended ?? true,
+        isSpecialOffer: Boolean(isSpecialOffer),
+        prepTimeMinutes: Math.max(5, Math.round(Number(prepTimeMinutes) || 20)),
         sizes: [{ id: 'sz-std', name: 'Standard', priceDeltaKES: 0 }],
         addons: [],
         customizations: [],
       };
+      if (!rest.categories.includes(chosenCategory)) {
+        rest.categories.push(chosenCategory);
+      }
       state.menuItems.unshift(newItem);
       store.save();
       res.status(201).json({ menuItem: newItem });
+    },
+  );
+
+  app.delete(
+    '/api/restaurant/menu/:itemId',
+    requireAuth,
+    requireRole('restaurant', 'admin'),
+    (req: AuthedRequest, res) => {
+      const state = store.getState();
+      const idx = state.menuItems.findIndex((m) => m.id === req.params.itemId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Menu item not found.' });
+        return;
+      }
+      const item = state.menuItems[idx];
+      if (
+        req.authUser?.role === 'restaurant' &&
+        req.authUser.restaurantId &&
+        item.restaurantId !== req.authUser.restaurantId
+      ) {
+        res.status(403).json({ error: 'Item belongs to another restaurant.' });
+        return;
+      }
+      state.menuItems.splice(idx, 1);
+      store.save();
+      res.json({ deletedId: item.id });
     },
   );
 
@@ -713,14 +1050,117 @@ async function startServer(): Promise<void> {
   app.get('/api/rider/dashboard', requireAuth, requireRole('rider', 'admin'), (req: AuthedRequest, res) => {
     const state = store.getState();
     const riderId =
-      (req.query.riderId as string) || req.authUser?.riderId || state.riders[0].id;
-    const rider = state.riders.find((r) => r.id === riderId) || state.riders[0];
+      req.authUser?.role === 'rider'
+        ? req.authUser.riderId
+        : (req.query.riderId as string) || state.riders[0]?.id;
+    const rider = state.riders.find((r) => r.id === riderId);
+    if (!rider) {
+      res.status(404).json({ error: 'Courier profile not found.' });
+      return;
+    }
     const assignedOrders = state.orders.filter(
       (o) =>
         o.riderId === rider.id ||
         (o.status === 'order_ready' && !o.riderId),
     );
     res.json({ rider, orders: assignedOrders });
+  });
+
+  app.patch('/api/rider/status', requireAuth, requireRole('rider', 'admin'), (req: AuthedRequest, res) => {
+    const state = store.getState();
+    const riderId =
+      req.authUser?.role === 'rider'
+        ? req.authUser.riderId
+        : (req.body.riderId as string | undefined) || state.riders[0]?.id;
+    const rider = state.riders.find((r) => r.id === riderId);
+    if (!rider) {
+      res.status(404).json({ error: 'Rider not found.' });
+      return;
+    }
+    if (typeof req.body.isOnline === 'boolean') {
+      rider.isOnline = req.body.isOnline;
+    }
+    store.save();
+    res.json({ rider });
+  });
+
+  app.post('/api/rider/orders/:id/claim', requireAuth, requireRole('rider', 'admin'), (req: AuthedRequest, res) => {
+    const state = store.getState();
+    const order = state.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const targetRiderId =
+      req.authUser?.role === 'rider'
+        ? req.authUser.riderId
+        : (req.body.riderId as string | undefined) || state.riders[0]?.id;
+    if (order.riderId && order.riderId !== targetRiderId) {
+      res.status(409).json({ error: 'Order has already been claimed by another courier.' });
+      return;
+    }
+    const rider = state.riders.find((r) => r.id === targetRiderId);
+    if (!rider) {
+      res.status(400).json({ error: 'Valid courier profile required.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    order.riderId = rider.id;
+    order.riderName = rider.name;
+    order.riderPhone = rider.phone;
+    order.riderPlate = rider.plateNumber;
+    order.riderCoordinates = rider.currentLocation || order.pickupCoordinates;
+    if (order.status === 'order_ready') {
+      order.status = 'rider_assigned';
+      order.timeline.push({
+        status: 'rider_assigned',
+        label: ORDER_STAGE_META.rider_assigned.label,
+        timestamp: nowIso,
+        note: `Claimed by ${rider.name} (${rider.plateNumber})`,
+      });
+    }
+    order.updatedAt = nowIso;
+    store.save();
+    broadcastOrderUpdate(order);
+    res.json({ order, rider });
+  });
+
+  app.post('/api/rider/location', requireAuth, requireRole('rider', 'admin'), (req: AuthedRequest, res) => {
+    const state = store.getState();
+    const coords = sanitizeCoordinates(req.body);
+    if (!coords) {
+      res.status(400).json({ error: 'Valid lat and lng coordinates are required.' });
+      return;
+    }
+    const riderId =
+      req.authUser?.role === 'rider'
+        ? req.authUser.riderId
+        : (req.body.riderId as string | undefined) || state.riders[0]?.id;
+    const rider = state.riders.find((r) => r.id === riderId);
+    if (!rider) {
+      res.status(404).json({ error: 'Rider not found.' });
+      return;
+    }
+    rider.currentLocation = coords;
+    const updatedOrders: Order[] = [];
+    for (const order of state.orders) {
+      if (
+        order.riderId === rider.id &&
+        (order.status === 'rider_assigned' || order.status === 'out_for_delivery')
+      ) {
+        order.riderCoordinates = coords;
+        if (order.dropoffCoordinates) {
+          const remainingKm = calculateDistanceKm(coords, order.dropoffCoordinates);
+          const estMins = Math.max(2, Math.round(remainingKm * 4 + 2));
+          order.estimatedArrivalText = `${estMins} mins away (${remainingKm.toFixed(1)} km)`;
+        }
+        order.updatedAt = new Date().toISOString();
+        updatedOrders.push(order);
+        broadcastOrderUpdate(order);
+      }
+    }
+    store.save();
+    res.json({ rider, updatedOrders });
   });
 
   app.post(
@@ -733,6 +1173,14 @@ async function startServer(): Promise<void> {
       const order = state.orders.find((o) => o.id === req.params.id);
       if (!order) {
         res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (
+        req.authUser?.role === 'rider' &&
+        order.riderId &&
+        order.riderId !== req.authUser.riderId
+      ) {
+        res.status(403).json({ error: 'This delivery is assigned to another courier.' });
         return;
       }
       if (!nextStatus || !canTransitionOrderStatus(order.status, nextStatus, req.authUser!.role)) {
@@ -753,8 +1201,20 @@ async function startServer(): Promise<void> {
       }
       order.status = nextStatus;
       order.updatedAt = nowIso;
+      if (nextStatus === 'out_for_delivery') {
+        if (order.pickupCoordinates && order.dropoffCoordinates) {
+          order.riderCoordinates = {
+            lat: Number(((order.pickupCoordinates.lat + order.dropoffCoordinates.lat) / 2).toFixed(6)),
+            lng: Number(((order.pickupCoordinates.lng + order.dropoffCoordinates.lng) / 2).toFixed(6)),
+          };
+        } else {
+          order.riderCoordinates = rider?.currentLocation || order.pickupCoordinates;
+        }
+        order.estimatedArrivalText = '10 mins away';
+      }
       if (nextStatus === 'delivered') {
         order.estimatedArrivalText = 'Delivered';
+        order.riderCoordinates = order.dropoffCoordinates || order.riderCoordinates;
         if (order.payment.method === 'cash_on_delivery') {
           order.payment.status = 'paid';
           order.payment.verifiedAt = nowIso;
@@ -800,12 +1260,137 @@ async function startServer(): Promise<void> {
       },
       orders: state.orders,
       restaurants: state.restaurants,
+      menuItems: state.menuItems,
       categories: state.categories,
       customers: state.customers,
       riders: state.riders,
       promos: state.promos,
       zones: state.zones,
     });
+  });
+
+  app.post('/api/admin/products', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const {
+      restaurantId,
+      name,
+      description,
+      category,
+      priceKES,
+      originalPriceKES,
+      imageUrl,
+      prepTimeMinutes,
+      isAvailable,
+      isBestSeller,
+      isRecommended,
+      isSpecialOffer,
+    } = req.body as Partial<MenuItem>;
+
+    const rest = state.restaurants.find((r) => r.id === restaurantId);
+    if (!rest) {
+      res.status(400).json({ error: 'Select a valid restaurant.' });
+      return;
+    }
+    if (!name?.trim() || typeof priceKES !== 'number' || priceKES < 50) {
+      res.status(400).json({ error: 'Product name and valid KES price (>= 50) are required.' });
+      return;
+    }
+    const chosenCategory = (
+      category && (category as string) !== 'all' ? category : rest.categories[0] || 'grilled'
+    ) as Exclude<FoodCategorySlug, 'all'>;
+
+    const product: MenuItem = {
+      id: `item-${crypto.randomBytes(4).toString('hex')}`,
+      restaurantId: rest.id,
+      name: name.trim(),
+      description: description?.trim() || 'Freshly prepared signature dish.',
+      category: chosenCategory,
+      priceKES: Math.round(priceKES),
+      originalPriceKES:
+        typeof originalPriceKES === 'number' && originalPriceKES > priceKES
+          ? Math.round(originalPriceKES)
+          : undefined,
+      imageUrl: imageUrl && isValidImageUrlOrPath(imageUrl) ? imageUrl.trim() : rest.imageUrl,
+      isAvailable: isAvailable ?? true,
+      isBestSeller: Boolean(isBestSeller),
+      isRecommended: isRecommended ?? true,
+      isSpecialOffer: Boolean(isSpecialOffer),
+      prepTimeMinutes: Math.max(5, Math.round(Number(prepTimeMinutes) || 20)),
+      sizes: [{ id: 'sz-std', name: 'Standard', priceDeltaKES: 0 }],
+      addons: [],
+      customizations: [],
+    };
+    if (!rest.categories.includes(chosenCategory)) {
+      rest.categories.push(chosenCategory);
+    }
+    state.menuItems.unshift(product);
+    store.save();
+    res.status(201).json({ product });
+  });
+
+  app.patch('/api/admin/products/:id', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const product = state.menuItems.find((m) => m.id === req.params.id);
+    if (!product) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const {
+      restaurantId,
+      name,
+      description,
+      category,
+      priceKES,
+      originalPriceKES,
+      imageUrl,
+      prepTimeMinutes,
+      isAvailable,
+      isBestSeller,
+      isRecommended,
+      isSpecialOffer,
+    } = req.body as Partial<MenuItem>;
+
+    if (restaurantId && state.restaurants.some((r) => r.id === restaurantId)) {
+      product.restaurantId = restaurantId;
+    }
+    if (typeof name === 'string' && name.trim()) product.name = name.trim();
+    if (typeof description === 'string' && description.trim()) product.description = description.trim();
+    if (typeof category === 'string' && (category as string) !== 'all') {
+      product.category = category as Exclude<FoodCategorySlug, 'all'>;
+    }
+    if (typeof priceKES === 'number' && priceKES >= 50) {
+      product.priceKES = Math.round(priceKES);
+    }
+    if (typeof originalPriceKES === 'number' && originalPriceKES > 0) {
+      product.originalPriceKES = Math.round(originalPriceKES);
+    } else if (originalPriceKES === 0 || originalPriceKES === null) {
+      product.originalPriceKES = undefined;
+    }
+    if (typeof imageUrl === 'string' && isValidImageUrlOrPath(imageUrl)) {
+      product.imageUrl = imageUrl.trim();
+    }
+    if (typeof prepTimeMinutes === 'number' && prepTimeMinutes >= 5) {
+      product.prepTimeMinutes = Math.round(prepTimeMinutes);
+    }
+    if (typeof isAvailable === 'boolean') product.isAvailable = isAvailable;
+    if (typeof isBestSeller === 'boolean') product.isBestSeller = isBestSeller;
+    if (typeof isRecommended === 'boolean') product.isRecommended = isRecommended;
+    if (typeof isSpecialOffer === 'boolean') product.isSpecialOffer = isSpecialOffer;
+
+    store.save();
+    res.json({ product });
+  });
+
+  app.delete('/api/admin/products/:id', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const idx = state.menuItems.findIndex((m) => m.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Product not found.' });
+      return;
+    }
+    const [removed] = state.menuItems.splice(idx, 1);
+    store.save();
+    res.json({ deletedId: removed.id });
   });
 
   app.patch('/api/admin/zones/:id', requireAuth, requireRole('admin'), (req, res) => {
@@ -815,12 +1400,75 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Zone not found.' });
       return;
     }
-    const { feeKES } = req.body as { feeKES?: number };
+    const { feeKES, etaMinutes } = req.body as { feeKES?: number; etaMinutes?: string };
     if (typeof feeKES === 'number' && feeKES >= 0) {
       zone.feeKES = Math.round(feeKES);
     }
+    if (typeof etaMinutes === 'string' && etaMinutes.trim()) {
+      zone.etaMinutes = etaMinutes.trim();
+    }
     store.save();
     res.json({ zone });
+  });
+
+  app.post('/api/admin/restaurants', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const {
+      name,
+      cuisine,
+      categories,
+      estate,
+      county,
+      address,
+      deliveryFeeKES,
+      etaMinutes,
+      promoLabel,
+      imageUrl,
+      description,
+      coordinates,
+    } = req.body as Partial<Restaurant>;
+    if (!name?.trim() || !cuisine?.trim() || !estate?.trim()) {
+      res.status(400).json({ error: 'Restaurant name, cuisine, and estate are required.' });
+      return;
+    }
+    const matchedZone = state.zones.find(
+      (z) => z.estate.toLowerCase() === estate.trim().toLowerCase(),
+    );
+    const id = `rest-${crypto.randomBytes(4).toString('hex')}`;
+    const slug = name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    const restaurant: Restaurant = {
+      id,
+      name: name.trim(),
+      slug: slug || id,
+      cuisine: cuisine.trim(),
+      categories:
+        Array.isArray(categories) && categories.length > 0 ? categories : ['grilled', 'african'],
+      rating: 4.8,
+      reviewCount: 1,
+      etaMinutes: etaMinutes?.trim() || '25-35 min',
+      etaSortMinutes: 30,
+      deliveryFeeKES: Math.max(0, Math.round(Number(deliveryFeeKES) || 150)),
+      promoLabel: promoLabel?.trim() || undefined,
+      isOpen: true,
+      estate: estate.trim(),
+      county: county?.trim() || matchedZone?.county || 'Nairobi',
+      address: address?.trim() || `${estate.trim()}, ${county?.trim() || 'Nairobi'}`,
+      coordinates:
+        sanitizeCoordinates(coordinates) ||
+        matchedZone?.coordinates || { lat: -1.2898, lng: 36.7879 },
+      imageUrl:
+        imageUrl && isValidImageUrlOrPath(imageUrl)
+          ? imageUrl.trim()
+          : state.restaurants[0]?.imageUrl || '',
+      description: description?.trim() || 'Curated Kenyan kitchen partner on Tamu.',
+    };
+    state.restaurants.unshift(restaurant);
+    store.save();
+    res.status(201).json({ restaurant });
   });
 
   app.patch('/api/admin/restaurants/:id', requireAuth, requireRole('admin'), (req, res) => {
@@ -830,16 +1478,128 @@ async function startServer(): Promise<void> {
       res.status(404).json({ error: 'Restaurant not found.' });
       return;
     }
-    const { isOpen, deliveryFeeKES } = req.body as {
-      isOpen?: boolean;
-      deliveryFeeKES?: number;
-    };
+    const {
+      name,
+      cuisine,
+      estate,
+      county,
+      address,
+      isOpen,
+      deliveryFeeKES,
+      etaMinutes,
+      promoLabel,
+      imageUrl,
+      description,
+      coordinates,
+    } = req.body as Partial<Restaurant>;
+    if (typeof name === 'string' && name.trim()) rest.name = name.trim();
+    if (typeof cuisine === 'string' && cuisine.trim()) rest.cuisine = cuisine.trim();
+    if (typeof estate === 'string' && estate.trim()) rest.estate = estate.trim();
+    if (typeof county === 'string' && county.trim()) rest.county = county.trim();
+    if (typeof address === 'string' && address.trim()) rest.address = address.trim();
     if (typeof isOpen === 'boolean') rest.isOpen = isOpen;
     if (typeof deliveryFeeKES === 'number' && deliveryFeeKES >= 0) {
       rest.deliveryFeeKES = Math.round(deliveryFeeKES);
     }
+    if (typeof etaMinutes === 'string' && etaMinutes.trim()) rest.etaMinutes = etaMinutes.trim();
+    if (typeof promoLabel === 'string') rest.promoLabel = promoLabel.trim() || undefined;
+    if (typeof description === 'string' && description.trim()) rest.description = description.trim();
+    if (typeof imageUrl === 'string' && isValidImageUrlOrPath(imageUrl)) {
+      rest.imageUrl = imageUrl.trim();
+    }
+    const validCoords = sanitizeCoordinates(coordinates);
+    if (validCoords) rest.coordinates = validCoords;
     store.save();
     res.json({ restaurant: rest });
+  });
+
+  app.patch('/api/admin/riders/:id', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const rider = state.riders.find((r) => r.id === req.params.id);
+    if (!rider) {
+      res.status(404).json({ error: 'Rider not found.' });
+      return;
+    }
+    const { isOnline, zone, plateNumber, vehicleType } = req.body as {
+      isOnline?: boolean;
+      zone?: string;
+      plateNumber?: string;
+      vehicleType?: 'Motorbike' | 'Electric Bike';
+    };
+    if (typeof isOnline === 'boolean') rider.isOnline = isOnline;
+    if (typeof zone === 'string' && zone.trim()) rider.zone = zone.trim();
+    if (typeof plateNumber === 'string' && plateNumber.trim()) rider.plateNumber = plateNumber.trim().toUpperCase();
+    if (vehicleType === 'Motorbike' || vehicleType === 'Electric Bike') {
+      rider.vehicleType = vehicleType;
+    }
+    store.save();
+    res.json({ rider });
+  });
+
+  app.post('/api/admin/riders', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const { name, phone, vehicleType, plateNumber, zone } = req.body as {
+      name?: string;
+      phone?: string;
+      vehicleType?: 'Motorbike' | 'Electric Bike';
+      plateNumber?: string;
+      zone?: string;
+    };
+    if (!name?.trim() || !plateNumber?.trim()) {
+      res.status(400).json({ error: 'Courier name and plate number are required.' });
+      return;
+    }
+    const phoneCheck = normalizeKenyanPhone(phone || '+254 712 000 111');
+    const rider = {
+      id: `rider-${crypto.randomBytes(3).toString('hex')}`,
+      name: name.trim(),
+      phone: phoneCheck.valid ? phoneCheck.formatted : '+254 712 000 111',
+      vehicleType: vehicleType === 'Electric Bike' ? ('Electric Bike' as const) : ('Motorbike' as const),
+      plateNumber: plateNumber.trim().toUpperCase(),
+      zone: zone?.trim() || 'Kilimani · Westlands',
+      isOnline: true,
+      currentLocation: { lat: -1.2898, lng: 36.7879 },
+      completedDeliveries: 0,
+      todayEarningsKES: 0,
+      totalEarningsKES: 0,
+      rating: 5.0,
+    };
+    state.riders.push(rider);
+    store.save();
+    res.status(201).json({ rider });
+  });
+
+  app.post('/api/admin/orders/:id/assign-rider', requireAuth, requireRole('admin'), (req, res) => {
+    const state = store.getState();
+    const order = state.orders.find((o) => o.id === req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const rider = state.riders.find((r) => r.id === req.body.riderId);
+    if (!rider) {
+      res.status(404).json({ error: 'Rider not found.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    order.riderId = rider.id;
+    order.riderName = rider.name;
+    order.riderPhone = rider.phone;
+    order.riderPlate = rider.plateNumber;
+    order.riderCoordinates = rider.currentLocation || order.pickupCoordinates;
+    if (order.status === 'order_ready' || order.status === 'order_confirmed' || order.status === 'restaurant_preparing') {
+      order.status = 'rider_assigned';
+      order.timeline.push({
+        status: 'rider_assigned',
+        label: ORDER_STAGE_META.rider_assigned.label,
+        timestamp: nowIso,
+        note: `Assigned ${rider.name} (${rider.plateNumber}) by Admin`,
+      });
+    }
+    order.updatedAt = nowIso;
+    store.save();
+    broadcastOrderUpdate(order);
+    res.json({ order });
   });
 
   app.post('/api/admin/promos', requireAuth, requireRole('admin'), (req, res) => {
@@ -903,15 +1663,17 @@ async function startServer(): Promise<void> {
     order.updatedAt = nowIso;
     if (nextStatus === 'rider_assigned' || nextStatus === 'out_for_delivery') {
       if (!order.riderId) {
-        const rider = state.riders[0];
+        const rider = state.riders.find((r) => r.isOnline) || state.riders[0];
         order.riderId = rider.id;
         order.riderName = rider.name;
         order.riderPhone = rider.phone;
         order.riderPlate = rider.plateNumber;
+        order.riderCoordinates = rider.currentLocation || order.pickupCoordinates;
       }
     }
     if (nextStatus === 'delivered') {
       order.estimatedArrivalText = 'Delivered';
+      order.riderCoordinates = order.dropoffCoordinates || order.riderCoordinates;
     }
     order.timeline.push({
       status: nextStatus,

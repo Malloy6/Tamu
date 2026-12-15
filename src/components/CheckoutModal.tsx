@@ -17,8 +17,9 @@ import {
   formatKES,
   normalizeKenyanPhone,
 } from '../shared/domain';
-import type { Order, PaymentMethod } from '../shared/types';
+import type { LatLngCoords, Order, PaymentMethod } from '../shared/types';
 import { cn } from '../utils/cn';
+import { PreciseLocationPicker } from './MapsComponents';
 
 const DELIVERY_INSTRUCTION_PRESETS = [
   'Call on arrival at main gate',
@@ -51,9 +52,14 @@ export function CheckoutModal() {
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [customerName, setCustomerName] = useState(authUser?.name || 'Amina Hassan');
   const [customerPhone, setCustomerPhone] = useState(defaultMpesaPhone || '+254 712 345 678');
+  const defaultSaved = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
   const [streetDetails, setStreetDetails] = useState(
-    savedAddresses.find((a) => a.isDefault)?.streetDetails || 'Lenana Rd, Oakwood Suites Apt 4B',
+    defaultSaved?.streetDetails || 'Lenana Rd, Oakwood Suites Apt 4B',
   );
+  const [dropoffCoordinates, setDropoffCoordinates] = useState<LatLngCoords>(
+    defaultSaved?.coordinates || selectedZone.coordinates || { lat: -1.2898, lng: 36.7879 },
+  );
+  const [dropoffPlaceId, setDropoffPlaceId] = useState<string | undefined>(defaultSaved?.placeId);
   const [instructionPreset, setInstructionPreset] = useState(DELIVERY_INSTRUCTION_PRESETS[0]);
   const [customNote, setCustomNote] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('mpesa');
@@ -126,6 +132,8 @@ export function CheckoutModal() {
             town: selectedZone.town,
             estate: selectedZone.estate,
             streetDetails: streetDetails.trim(),
+            coordinates: dropoffCoordinates,
+            placeId: dropoffPlaceId,
           },
           deliveryInstructions: finalInstructions,
           paymentMethod,
@@ -200,7 +208,7 @@ export function CheckoutModal() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => setCheckoutOpen(false)}
-            className="fixed inset-0 bg-black/55 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/60"
           />
 
           <motion.div
@@ -258,6 +266,47 @@ export function CheckoutModal() {
 
               {step === 1 && (
                 <div className="space-y-4">
+                  {savedAddresses.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {savedAddresses.map((addr) => (
+                        <button
+                          key={addr.id}
+                          type="button"
+                          onClick={() => {
+                            setStreetDetails(addr.streetDetails);
+                            const matched = zones.find(
+                              (z) => z.estate.toLowerCase() === addr.estate.toLowerCase(),
+                            );
+                            if (matched) setSelectedZoneId(matched.id);
+                            if (addr.coordinates) setDropoffCoordinates(addr.coordinates);
+                            else if (matched?.coordinates) setDropoffCoordinates(matched.coordinates);
+                            setDropoffPlaceId(addr.placeId);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#E6E4DF] bg-white text-[11px] font-medium text-[#141413] hover:border-[#141413] cursor-pointer"
+                        >
+                          {addr.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-[#141413] mb-1.5">
+                      Precise Delivery Pin (Search, GPS, or Drag Pin)
+                    </label>
+                    <PreciseLocationPicker
+                      value={dropoffCoordinates}
+                      zones={zones}
+                      biasCenter={selectedZone.coordinates}
+                      onSelect={(sel) => {
+                        setDropoffCoordinates(sel.coordinates);
+                        if (sel.streetDetails) setStreetDetails(sel.streetDetails);
+                        if (sel.placeId) setDropoffPlaceId(sel.placeId);
+                        if (sel.matchedZone) setSelectedZoneId(sel.matchedZone.id);
+                      }}
+                    />
+                  </div>
+
                   <div>
                     <label htmlFor="chk-zone" className="block text-xs font-semibold text-[#141413] mb-1.5">
                       County, Town & Estate
@@ -265,7 +314,14 @@ export function CheckoutModal() {
                     <select
                       id="chk-zone"
                       value={selectedZone.id}
-                      onChange={(e) => setSelectedZoneId(e.target.value)}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setSelectedZoneId(nextId);
+                        const nextZone = zones.find((z) => z.id === nextId);
+                        if (nextZone?.coordinates) {
+                          setDropoffCoordinates(nextZone.coordinates);
+                        }
+                      }}
                       className="w-full rounded-xl border border-[#E6E4DF] bg-white px-3.5 py-2.5 min-h-[44px] text-sm text-[#141413]"
                     >
                       {zones.map((z) => (

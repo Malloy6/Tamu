@@ -1,6 +1,8 @@
 import type {
   CartItem,
+  DeliveryZone,
   FoodCategorySlug,
+  LatLngCoords,
   OrderStatus,
   PromoCode,
   Restaurant,
@@ -253,3 +255,101 @@ export const ORDER_STAGE_META: Record<
     stepIndex: -1,
   },
 };
+
+export function calculateDistanceKm(a: LatLngCoords, b: LatLngCoords): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinDLat = Math.sin(dLat / 2);
+  const sinDLng = Math.sin(dLng / 2);
+  const h =
+    sinDLat * sinDLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinDLng * sinDLng;
+  const km = 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  return Math.round(km * 100) / 100;
+}
+
+export function findNearestDeliveryZone(
+  coords: LatLngCoords,
+  zones: DeliveryZone[],
+): DeliveryZone | null {
+  if (!zones.length) return null;
+  let best = zones[0];
+  let bestDist = calculateDistanceKm(coords, best.coordinates);
+  for (let i = 1; i < zones.length; i += 1) {
+    const dist = calculateDistanceKm(coords, zones[i].coordinates);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = zones[i];
+    }
+  }
+  return best;
+}
+
+export function isValidImageUrlOrPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/api/uploads/')) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export function canAccessPortalRole(
+  userRole: UserRole | undefined,
+  portalRole: 'restaurant' | 'rider' | 'admin',
+): boolean {
+  if (!userRole) return false;
+  if (userRole === 'admin') return true;
+  return userRole === portalRole;
+}
+
+export function validatePortalRegistrationInput(input: {
+  role: string;
+  name?: string;
+  email?: string;
+  phone?: string;
+  password?: string;
+  restaurantId?: string;
+  riderId?: string;
+  plateNumber?: string;
+}): { valid: boolean; error?: string; formattedPhone?: string } {
+  if (input.role !== 'restaurant' && input.role !== 'rider') {
+    return { valid: false, error: 'Portal registration supports Restaurant or Rider roles.' };
+  }
+  if (!input.name || input.name.trim().length < 2) {
+    return { valid: false, error: 'Full name or staff display name is required.' };
+  }
+  const email = input.email?.trim().toLowerCase() || '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { valid: false, error: 'Enter a valid email address.' };
+  }
+  const phoneCheck = normalizeKenyanPhone(input.phone || '');
+  if (!phoneCheck.valid) {
+    return { valid: false, error: phoneCheck.error || 'Enter a valid Kenyan mobile number.' };
+  }
+  if (!input.password || input.password.length < 6) {
+    return { valid: false, error: 'Password must be at least 6 characters.' };
+  }
+  if (input.role === 'restaurant' && !input.restaurantId?.trim()) {
+    return { valid: false, error: 'Please select the partner kitchen for this staff account.' };
+  }
+  if (
+    input.role === 'rider' &&
+    !input.riderId?.trim() &&
+    (!input.plateNumber || input.plateNumber.trim().length < 4)
+  ) {
+    return {
+      valid: false,
+      error: 'Select an existing courier profile or enter a valid number plate.',
+    };
+  }
+  return { valid: true, formattedPhone: phoneCheck.formatted };
+}
+

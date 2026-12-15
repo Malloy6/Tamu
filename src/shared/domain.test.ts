@@ -2,12 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   calculateCartTotals,
+  calculateDistanceKm,
+  canAccessPortalRole,
   canTransitionOrderStatus,
   filterAndSortRestaurants,
+  findNearestDeliveryZone,
   formatKES,
+  isValidImageUrlOrPath,
   normalizeKenyanPhone,
+  validatePortalRegistrationInput,
 } from './domain.ts';
-import type { CartItem, PromoCode, Restaurant } from './types.ts';
+import type { CartItem, DeliveryZone, PromoCode, Restaurant } from './types.ts';
 
 const SAMPLE_PROMOS: PromoCode[] = [
   {
@@ -97,6 +102,7 @@ test('filterAndSortRestaurants filters by category and sorts by fastest ETA', ()
       estate: 'Kilimani',
       county: 'Nairobi',
       address: 'Argwings Kodhek Rd',
+      coordinates: { lat: -1.2898, lng: 36.7879 },
       imageUrl: '',
       description: 'Charcoal ribs',
     },
@@ -115,6 +121,7 @@ test('filterAndSortRestaurants filters by category and sorts by fastest ETA', ()
       estate: 'Westlands',
       county: 'Nairobi',
       address: 'Woodvale Grove',
+      coordinates: { lat: -1.2647, lng: 36.8019 },
       imageUrl: '',
       description: 'Smash burgers',
     },
@@ -145,3 +152,84 @@ test('canTransitionOrderStatus enforces role-based state transitions', () => {
   assert.equal(canTransitionOrderStatus('out_for_delivery', 'delivered', 'rider'), true);
   assert.equal(canTransitionOrderStatus('delivered', 'order_confirmed', 'admin'), false);
 });
+
+test('calculateDistanceKm and findNearestDeliveryZone compute Nairobi distances accurately', () => {
+  const kilimani = { lat: -1.2898, lng: 36.7879 };
+  const westlands = { lat: -1.2647, lng: 36.8019 };
+  const km = calculateDistanceKm(kilimani, westlands);
+  assert.ok(km > 2.5 && km < 4.0, `Expected ~3.2km, got ${km}`);
+
+  const zones: DeliveryZone[] = [
+    {
+      id: 'z-kilimani',
+      county: 'Nairobi',
+      town: 'Nairobi',
+      estate: 'Kilimani',
+      feeKES: 150,
+      etaMinutes: '25-35 min',
+      coordinates: kilimani,
+    },
+    {
+      id: 'z-westlands',
+      county: 'Nairobi',
+      town: 'Nairobi',
+      estate: 'Westlands',
+      feeKES: 180,
+      etaMinutes: '25-40 min',
+      coordinates: westlands,
+    },
+  ];
+  const nearest = findNearestDeliveryZone({ lat: -1.266, lng: 36.801 }, zones);
+  assert.equal(nearest?.id, 'z-westlands');
+});
+
+test('isValidImageUrlOrPath accepts safe asset, upload, and http(s) URLs only', () => {
+  assert.equal(isValidImageUrlOrPath('/api/uploads/dish-1.png'), true);
+  assert.equal(isValidImageUrlOrPath('/src/assets/images/hero.jpg'), true);
+  assert.equal(isValidImageUrlOrPath('https://images.example.com/food.jpg'), true);
+  assert.equal(isValidImageUrlOrPath('javascript:alert(1)'), false);
+  assert.equal(isValidImageUrlOrPath(''), false);
+});
+
+test('canAccessPortalRole enforces scoped role checks and admin access', () => {
+  assert.equal(canAccessPortalRole(undefined, 'restaurant'), false);
+  assert.equal(canAccessPortalRole('customer', 'restaurant'), false);
+  assert.equal(canAccessPortalRole('restaurant', 'restaurant'), true);
+  assert.equal(canAccessPortalRole('restaurant', 'rider'), false);
+  assert.equal(canAccessPortalRole('rider', 'rider'), true);
+  assert.equal(canAccessPortalRole('admin', 'rider'), true);
+  assert.equal(canAccessPortalRole('admin', 'admin'), true);
+});
+
+test('validatePortalRegistrationInput validates kitchen and rider onboarding inputs', () => {
+  const validKitchen = validatePortalRegistrationInput({
+    role: 'restaurant',
+    name: 'Chef Wanjiru',
+    email: 'wanjiru@nyama.co.ke',
+    phone: '0712345678',
+    password: 'SecretPassword1',
+    restaurantId: 'rest-nyama-ember',
+  });
+  assert.equal(validKitchen.valid, true);
+  assert.equal(validKitchen.formattedPhone, '+254 712 345 678');
+
+  const missingPlate = validatePortalRegistrationInput({
+    role: 'rider',
+    name: 'Kevin Otieno',
+    email: 'kevin@riders.tamu.co.ke',
+    phone: '0722111222',
+    password: 'SecretPassword1',
+  });
+  assert.equal(missingPlate.valid, false);
+
+  const validNewRider = validatePortalRegistrationInput({
+    role: 'rider',
+    name: 'Kevin Otieno',
+    email: 'kevin@riders.tamu.co.ke',
+    phone: '0722111222',
+    password: 'SecretPassword1',
+    plateNumber: 'KMFJ 309P',
+  });
+  assert.equal(validNewRider.valid, true);
+});
+

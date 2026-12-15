@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { AlertTriangle } from 'lucide-react';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { ExploreView } from './components/ExploreView';
 import { FavoritesView, ProfileView } from './components/FavoritesAndProfileView';
 import { HomeView } from './components/HomeView';
+import { TamuMapsProvider } from './components/MapsComponents';
 import { Navbar } from './components/Navbar';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { PortalsView } from './components/PortalsView';
@@ -22,8 +24,46 @@ function AppShell() {
     refreshCatalog,
   } = useApp();
 
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuota = () => setQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
+  }, []);
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F6] text-[#141413]">
+      {quotaExceeded && (
+        <div
+          role="status"
+          className="sticky top-0 z-50 bg-[#FEF3C7] border-b border-[#F59E0B]/40 px-4 py-2 text-xs text-[#78350F] flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-[#B45309] shrink-0" />
+            <span>
+              Google Maps demo quota temporarily reached.{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold underline"
+              >
+                Learn how to attach your own Google Cloud project
+              </a>
+              .
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuotaExceeded(false)}
+            className="font-semibold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <Navbar />
 
       {error && (
@@ -130,9 +170,11 @@ function AppShell() {
 export default function App() {
   return (
     <MotionConfig reducedMotion="user">
-      <AppProvider>
-        <AppShell />
-      </AppProvider>
+      <TamuMapsProvider>
+        <AppProvider>
+          <AppShell />
+        </AppProvider>
+      </TamuMapsProvider>
     </MotionConfig>
   );
 }

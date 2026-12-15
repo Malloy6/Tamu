@@ -30,6 +30,11 @@ export type AppSection =
 
 export type PortalTab = 'restaurant' | 'rider' | 'admin';
 
+export interface PortalSession {
+  user: AuthUser;
+  token: string;
+}
+
 interface NotificationPreferences {
   orderUpdates: boolean;
   mpesaReceipts: boolean;
@@ -89,6 +94,9 @@ interface AppContextValue {
   authUser: AuthUser | null;
   authToken: string | null;
   setSession: (user: AuthUser | null, token: string | null) => void;
+  portalSessions: Partial<Record<PortalTab, PortalSession>>;
+  setPortalSession: (portal: PortalTab, session: PortalSession | null) => void;
+  clearPortalSession: (portal: PortalTab) => void;
   refreshCatalog: () => Promise<void>;
   refreshOrders: () => Promise<void>;
   upsertOrderInState: (order: Order) => void;
@@ -106,6 +114,7 @@ const DEFAULT_ADDRESSES: SavedAddress[] = [
     town: 'Nairobi',
     estate: 'Kilimani',
     streetDetails: 'Lenana Rd, Oakwood Suites Apt 4B',
+    coordinates: { lat: -1.2889, lng: 36.7988 },
     isDefault: true,
   },
   {
@@ -115,6 +124,7 @@ const DEFAULT_ADDRESSES: SavedAddress[] = [
     town: 'Nairobi',
     estate: 'Westlands',
     streetDetails: 'Woodvale Grove, Delta Corner 6th Floor',
+    coordinates: { lat: -1.2647, lng: 36.8019 },
     isDefault: false,
   },
 ];
@@ -187,6 +197,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     role: 'customer',
   });
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [portalSessions, setPortalSessions] = useState<Partial<Record<PortalTab, PortalSession>>>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -233,6 +244,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setSession = useCallback((user: AuthUser | null, token: string | null) => {
     setAuthUser(user);
     setAuthToken(token);
+  }, []);
+
+  const setPortalSession = useCallback((portal: PortalTab, session: PortalSession | null) => {
+    setPortalSessions((prev) => {
+      if (!session) {
+        const next = { ...prev };
+        delete next[portal];
+        return next;
+      }
+      return { ...prev, [portal]: session };
+    });
+  }, []);
+
+  const clearPortalSession = useCallback((portal: PortalTab) => {
+    setPortalSessions((prev) => {
+      const next = { ...prev };
+      delete next[portal];
+      return next;
+    });
   }, []);
 
   const refreshCatalog = useCallback(async () => {
@@ -313,6 +343,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         estate: 'Kilimani',
         feeKES: 150,
         etaMinutes: '25-35 min',
+        coordinates: { lat: -1.2898, lng: 36.7879 },
       }
     );
   }, [zones, selectedZoneId]);
@@ -475,6 +506,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     authUser,
     authToken,
     setSession,
+    portalSessions,
+    setPortalSession,
+    clearPortalSession,
     refreshCatalog,
     refreshOrders,
     upsertOrderInState,

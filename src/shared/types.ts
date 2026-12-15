@@ -33,6 +33,11 @@ export interface FoodCategory {
   accentHex: string;
 }
 
+export interface LatLngCoords {
+  lat: number;
+  lng: number;
+}
+
 export interface DeliveryZone {
   id: string;
   county: string;
@@ -40,6 +45,7 @@ export interface DeliveryZone {
   estate: string;
   feeKES: number;
   etaMinutes: string;
+  coordinates: LatLngCoords;
 }
 
 export interface DishSize {
@@ -97,6 +103,7 @@ export interface Restaurant {
   estate: string;
   county: string;
   address: string;
+  coordinates: LatLngCoords;
   imageUrl: string;
   featuredCollection?: string;
   description: string;
@@ -133,6 +140,9 @@ export interface SavedAddress {
   town: string;
   estate: string;
   streetDetails: string;
+  coordinates?: LatLngCoords;
+  placeId?: string;
+  formattedAddress?: string;
   isDefault: boolean;
 }
 
@@ -186,7 +196,13 @@ export interface Order {
     town: string;
     estate: string;
     streetDetails: string;
+    coordinates?: LatLngCoords;
+    placeId?: string;
   };
+  pickupCoordinates?: LatLngCoords;
+  dropoffCoordinates?: LatLngCoords;
+  riderCoordinates?: LatLngCoords;
+  distanceKm?: number;
   deliveryInstructions: string;
   subtotalKES: number;
   deliveryFeeKES: number;
@@ -209,6 +225,7 @@ export interface RiderProfile {
   plateNumber: string;
   zone: string;
   isOnline: boolean;
+  currentLocation?: LatLngCoords;
   completedDeliveries: number;
   todayEarningsKES: number;
   totalEarningsKES: number;

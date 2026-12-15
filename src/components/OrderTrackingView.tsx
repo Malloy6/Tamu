@@ -14,6 +14,7 @@ import { useApp } from '../context/AppContext';
 import { formatKES, ORDER_STAGE_META } from '../shared/domain';
 import type { OrderStatus } from '../shared/types';
 import { cn } from '../utils/cn';
+import { DeliveryRouteMap } from './MapsComponents';
 
 const STAGES: OrderStatus[] = [
   'order_confirmed',
@@ -125,60 +126,32 @@ export function OrderTrackingView() {
               </div>
             </div>
 
-            {/* Route Corridor Visualization */}
-            <div className="rounded-xl bg-[#FAF9F6] border border-[#E6E4DF] p-4">
-              <div className="flex items-center justify-between text-xs text-[#5C5A55] mb-3">
+            {/* Live Google Map Route Tracking */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs text-[#5C5A55]">
                 <span className="font-semibold text-[#141413]">
-                  Pickup: {currentOrder.restaurantEstate}
+                  Live Route: {currentOrder.restaurantEstate} → {currentOrder.deliveryAddress.estate}
                 </span>
                 <span className="font-mono text-[11px]">
-                  {currentOrder.riderPlate || 'Assigning courier'}
-                </span>
-                <span className="font-semibold text-[#141413]">
-                  Drop-off: {currentOrder.deliveryAddress.estate}
+                  {currentOrder.riderPlate || 'Courier pending'}
                 </span>
               </div>
-              <svg
-                viewBox="0 0 600 54"
-                className="w-full h-12"
-                role="img"
-                aria-label="Delivery progress route map"
-              >
-                <line
-                  x1="28"
-                  y1="27"
-                  x2="572"
-                  y2="27"
-                  stroke="#E6E4DF"
-                  strokeWidth="6"
-                  strokeLinecap="round"
-                />
-                <line
-                  x1="28"
-                  y1="27"
-                  x2={
-                    currentOrder.status === 'rejected'
-                      ? 28
-                      : 28 + Math.max(0, activeStageIndex / 5) * 544
-                  }
-                  y2="27"
-                  stroke="#D97706"
-                  strokeWidth="6"
-                  strokeLinecap="round"
-                />
-                <circle cx="28" cy="27" r="9" fill="#141413" />
-                <circle cx="572" cy="27" r="9" fill={activeStageIndex === 5 ? '#15803D' : '#FFFFFF'} stroke="#141413" strokeWidth="3" />
-                {currentOrder.status !== 'rejected' && (
-                  <circle
-                    cx={28 + Math.max(0, activeStageIndex / 5) * 544}
-                    cy="27"
-                    r="11"
-                    fill="#E5A00D"
-                    stroke="#141413"
-                    strokeWidth="2.5"
-                  />
-                )}
-              </svg>
+              <DeliveryRouteMap
+                pickup={currentOrder.pickupCoordinates || { lat: -1.2921, lng: 36.7885 }}
+                dropoff={
+                  currentOrder.dropoffCoordinates ||
+                  currentOrder.deliveryAddress.coordinates || { lat: -1.2889, lng: 36.7988 }
+                }
+                riderLocation={currentOrder.riderCoordinates}
+                pickupLabel={currentOrder.restaurantName}
+                dropoffLabel={currentOrder.deliveryAddress.estate}
+                riderLabel={
+                  currentOrder.riderName
+                    ? `${currentOrder.riderName} (${currentOrder.riderPlate})`
+                    : undefined
+                }
+                heightClassName="h-[260px] sm:h-[320px]"
+              />
             </div>
 
             {/* 6-Stage Vertical Progress Timeline */}

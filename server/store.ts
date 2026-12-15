@@ -11,6 +11,11 @@ import type {
   RiderProfile,
 } from '../src/shared/types.ts';
 import { hashPassword } from './auth.ts';
+import {
+  initAndLoadPostgres,
+  isPostgresConfigured,
+  queuePostgresSync,
+} from './postgres.ts';
 
 export interface StoredUserAccount {
   id: string;
@@ -65,15 +70,15 @@ function createSeedState(): StoreState {
   ];
 
   const zones: DeliveryZone[] = [
-    { id: 'z-kilimani', county: 'Nairobi', town: 'Nairobi', estate: 'Kilimani', feeKES: 150, etaMinutes: '25-35 min' },
-    { id: 'z-westlands', county: 'Nairobi', town: 'Nairobi', estate: 'Westlands', feeKES: 180, etaMinutes: '25-40 min' },
-    { id: 'z-lavington', county: 'Nairobi', town: 'Nairobi', estate: 'Lavington', feeKES: 180, etaMinutes: '30-40 min' },
-    { id: 'z-kileleshwa', county: 'Nairobi', town: 'Nairobi', estate: 'Kileleshwa', feeKES: 160, etaMinutes: '25-35 min' },
-    { id: 'z-cbd', county: 'Nairobi', town: 'Nairobi', estate: 'Upper Hill / CBD', feeKES: 120, etaMinutes: '20-30 min' },
-    { id: 'z-karen', county: 'Nairobi', town: 'Nairobi', estate: 'Karen', feeKES: 280, etaMinutes: '35-50 min' },
-    { id: 'z-southc', county: 'Nairobi', town: 'Nairobi', estate: 'South C', feeKES: 200, etaMinutes: '30-45 min' },
-    { id: 'z-nyali', county: 'Mombasa', town: 'Mombasa', estate: 'Nyali', feeKES: 220, etaMinutes: '30-40 min' },
-    { id: 'z-milimani', county: 'Kisumu', town: 'Kisumu', estate: 'Milimani', feeKES: 190, etaMinutes: '25-35 min' },
+    { id: 'z-kilimani', county: 'Nairobi', town: 'Nairobi', estate: 'Kilimani', feeKES: 150, etaMinutes: '25-35 min', coordinates: { lat: -1.2898, lng: 36.7879 } },
+    { id: 'z-westlands', county: 'Nairobi', town: 'Nairobi', estate: 'Westlands', feeKES: 180, etaMinutes: '25-40 min', coordinates: { lat: -1.2647, lng: 36.8019 } },
+    { id: 'z-lavington', county: 'Nairobi', town: 'Nairobi', estate: 'Lavington', feeKES: 180, etaMinutes: '30-40 min', coordinates: { lat: -1.2797, lng: 36.7663 } },
+    { id: 'z-kileleshwa', county: 'Nairobi', town: 'Nairobi', estate: 'Kileleshwa', feeKES: 160, etaMinutes: '25-35 min', coordinates: { lat: -1.2814, lng: 36.7795 } },
+    { id: 'z-cbd', county: 'Nairobi', town: 'Nairobi', estate: 'Upper Hill / CBD', feeKES: 120, etaMinutes: '20-30 min', coordinates: { lat: -1.2981, lng: 36.8165 } },
+    { id: 'z-karen', county: 'Nairobi', town: 'Nairobi', estate: 'Karen', feeKES: 280, etaMinutes: '35-50 min', coordinates: { lat: -1.3192, lng: 36.7073 } },
+    { id: 'z-southc', county: 'Nairobi', town: 'Nairobi', estate: 'South C', feeKES: 200, etaMinutes: '30-45 min', coordinates: { lat: -1.3167, lng: 36.8295 } },
+    { id: 'z-nyali', county: 'Mombasa', town: 'Mombasa', estate: 'Nyali', feeKES: 220, etaMinutes: '30-40 min', coordinates: { lat: -4.0273, lng: 39.7155 } },
+    { id: 'z-milimani', county: 'Kisumu', town: 'Kisumu', estate: 'Milimani', feeKES: 190, etaMinutes: '25-35 min', coordinates: { lat: -0.1059, lng: 34.7568 } },
   ];
 
   const restaurants: Restaurant[] = [
@@ -93,6 +98,7 @@ function createSeedState(): StoreState {
       estate: 'Kilimani',
       county: 'Nairobi',
       address: 'Argwings Kodhek Rd, Kilimani',
+      coordinates: { lat: -1.2921, lng: 36.7885 },
       imageUrl: IMG_NYAMA,
       featuredCollection: 'Weekend Nyama Platters',
       description: 'Slow-smoked acacia charcoal beef ribs, coastal pilau, and crisp kachumbari crafted to order.',
@@ -113,6 +119,7 @@ function createSeedState(): StoreState {
       estate: 'Westlands',
       county: 'Nairobi',
       address: 'Woodvale Grove, Westlands',
+      coordinates: { lat: -1.2647, lng: 36.8019 },
       imageUrl: IMG_BURGER,
       featuredCollection: 'Nairobi Late-Night Grill',
       description: 'Pasture-raised Kenyan beef smashed crisp on cast iron with toasted potato brioche and aged cheddar.',
@@ -132,6 +139,7 @@ function createSeedState(): StoreState {
       estate: 'Kileleshwa',
       county: 'Nairobi',
       address: 'Othaya Rd, Kileleshwa',
+      coordinates: { lat: -1.2814, lng: 36.7795 },
       imageUrl: IMG_PIZZA,
       featuredCollection: 'Wood-Fired Icons',
       description: '48-hour cold-fermented sourdough baked in a 450°C brick oven with Naivasha mozzarella and fresh basil.',
@@ -152,6 +160,7 @@ function createSeedState(): StoreState {
       estate: 'Lavington',
       county: 'Nairobi',
       address: 'James Gichuru Rd, Lavington',
+      coordinates: { lat: -1.2797, lng: 36.7663 },
       imageUrl: IMG_CHICKEN,
       featuredCollection: "Chef's Healthy Harvest",
       description: '24-hour citrus & bird’s-eye chili marinated chicken seared over open flames with wholesome sides.',
@@ -171,6 +180,7 @@ function createSeedState(): StoreState {
       estate: 'Westlands',
       county: 'Nairobi',
       address: 'Riverside Drive, Westlands',
+      coordinates: { lat: -1.2708, lng: 36.7982 },
       imageUrl: IMG_CHICKEN,
       featuredCollection: "Chef's Healthy Harvest",
       description: 'High-protein grain bowls, Murang’a Hass avocado salads, and cold-pressed tropical juices.',
@@ -191,6 +201,7 @@ function createSeedState(): StoreState {
       estate: 'Upper Hill / CBD',
       county: 'Nairobi',
       address: 'Hospital Rd, Upper Hill',
+      coordinates: { lat: -1.2981, lng: 36.8165 },
       imageUrl: IMG_HERO,
       featuredCollection: 'Weekend Nyama Platters',
       description: 'Fragrant Lamu-spiced pilau, coconut mbaazi, grilled red snapper, and flaky chapati platters.',
@@ -210,6 +221,7 @@ function createSeedState(): StoreState {
       estate: 'Karen',
       county: 'Nairobi',
       address: 'Karen Rd, Karen',
+      coordinates: { lat: -1.3192, lng: 36.7073 },
       imageUrl: IMG_DESSERT,
       description: 'Single-origin East African dark chocolate tarts, cardamom pastries, and passionfruit botanical spritzes.',
     },
@@ -228,6 +240,7 @@ function createSeedState(): StoreState {
       estate: 'South C',
       county: 'Nairobi',
       address: 'Muhoho Ave, South C',
+      coordinates: { lat: -1.3167, lng: 36.8295 },
       imageUrl: IMG_NYAMA,
       description: 'Weekend-style mbuzi choma, ugali, sukuma wiki, and sharing platters straight from the boma pit.',
     },
@@ -586,6 +599,7 @@ function createSeedState(): StoreState {
       plateNumber: 'KMFG 482J',
       zone: 'Kilimani · Westlands',
       isOnline: true,
+      currentLocation: { lat: -1.2904, lng: 36.7924 },
       completedDeliveries: 248,
       todayEarningsKES: 2850,
       totalEarningsKES: 186400,
@@ -599,6 +613,7 @@ function createSeedState(): StoreState {
       plateNumber: 'KMGE 119L',
       zone: 'Kileleshwa · Lavington',
       isOnline: true,
+      currentLocation: { lat: -1.2818, lng: 36.7782 },
       completedDeliveries: 192,
       todayEarningsKES: 2240,
       totalEarningsKES: 142900,
@@ -612,6 +627,7 @@ function createSeedState(): StoreState {
       plateNumber: 'KMDQ 774M',
       zone: 'Upper Hill · CBD',
       isOnline: true,
+      currentLocation: { lat: -1.2974, lng: 36.8152 },
       completedDeliveries: 315,
       todayEarningsKES: 3120,
       totalEarningsKES: 231500,
@@ -684,7 +700,12 @@ function createSeedState(): StoreState {
         town: 'Nairobi',
         estate: 'Kilimani',
         streetDetails: 'Lenana Rd, Oakwood Suites Apt 4B',
+        coordinates: { lat: -1.2889, lng: 36.7988 },
       },
+      pickupCoordinates: { lat: -1.2921, lng: 36.7885 },
+      dropoffCoordinates: { lat: -1.2889, lng: 36.7988 },
+      riderCoordinates: { lat: -1.2904, lng: 36.7924 },
+      distanceKm: 1.2,
       deliveryInstructions: 'Call on arrival at main gate',
       subtotalKES: 1850,
       deliveryFeeKES: 150,
@@ -739,7 +760,11 @@ function createSeedState(): StoreState {
         town: 'Nairobi',
         estate: 'Westlands',
         streetDetails: 'Westgate Rd, Horizon Residences 7A',
+        coordinates: { lat: -1.2572, lng: 36.8034 },
       },
+      pickupCoordinates: { lat: -1.2921, lng: 36.7885 },
+      dropoffCoordinates: { lat: -1.2572, lng: 36.8034 },
+      distanceKm: 4.21,
       deliveryInstructions: 'Leave with reception concierge',
       subtotalKES: 3450,
       deliveryFeeKES: 180,
@@ -791,7 +816,12 @@ function createSeedState(): StoreState {
         town: 'Nairobi',
         estate: 'Kilimani',
         streetDetails: 'Lenana Rd, Oakwood Suites Apt 4B',
+        coordinates: { lat: -1.2889, lng: 36.7988 },
       },
+      pickupCoordinates: { lat: -1.2814, lng: 36.7795 },
+      dropoffCoordinates: { lat: -1.2889, lng: 36.7988 },
+      riderCoordinates: { lat: -1.2889, lng: 36.7988 },
+      distanceKm: 2.3,
       deliveryInstructions: 'Ring bell at gate',
       subtotalKES: 1350,
       deliveryFeeKES: 150,
@@ -850,28 +880,66 @@ class TamuStore {
     this.state = this.loadState();
   }
 
+  public async initStorage(): Promise<void> {
+    if (!isPostgresConfigured()) return;
+    const loaded = await initAndLoadPostgres(this.state);
+    if (loaded) {
+      this.state = loaded;
+      this.persistFileOnly(loaded);
+    }
+  }
+
   private loadState(): StoreState {
+    const seed = createSeedState();
     try {
       if (fs.existsSync(DATA_FILE)) {
         const raw = fs.readFileSync(DATA_FILE, 'utf8');
         const parsed = JSON.parse(raw) as StoreState;
         if (parsed && Array.isArray(parsed.restaurants) && Array.isArray(parsed.orders)) {
+          // Backfill coordinates if loading a pre-maps store file
+          const zoneById = new Map(seed.zones.map((z) => [z.id, z]));
+          const restById = new Map(seed.restaurants.map((r) => [r.id, r]));
+          const riderById = new Map(seed.riders.map((r) => [r.id, r]));
+          parsed.zones = (parsed.zones || []).map((z) => ({
+            ...z,
+            coordinates: z.coordinates || zoneById.get(z.id)?.coordinates || { lat: -1.2898, lng: 36.7879 },
+          }));
+          parsed.restaurants = parsed.restaurants.map((r) => ({
+            ...r,
+            coordinates: r.coordinates || restById.get(r.id)?.coordinates || { lat: -1.2898, lng: 36.7879 },
+          }));
+          parsed.riders = (parsed.riders || []).map((r) => ({
+            ...r,
+            currentLocation: r.currentLocation || riderById.get(r.id)?.currentLocation || { lat: -1.2898, lng: 36.7879 },
+          }));
+          parsed.orders = parsed.orders.map((o) => {
+            const restCoords = parsed.restaurants.find((r) => r.id === o.restaurantId)?.coordinates;
+            const zoneCoords = parsed.zones.find((z) => z.estate.toLowerCase() === o.deliveryAddress?.estate?.toLowerCase())?.coordinates;
+            return {
+              ...o,
+              pickupCoordinates: o.pickupCoordinates || restCoords || { lat: -1.2921, lng: 36.7885 },
+              dropoffCoordinates: o.dropoffCoordinates || o.deliveryAddress?.coordinates || zoneCoords || { lat: -1.2889, lng: 36.7988 },
+              riderCoordinates: o.riderCoordinates || (o.riderId ? parsed.riders.find((r) => r.id === o.riderId)?.currentLocation : undefined),
+            };
+          });
           return parsed;
         }
       }
     } catch (error) {
       console.warn('Could not load persisted store, initializing fresh state:', error);
     }
-    const seed = createSeedState();
-    this.persist(seed);
+    this.persistFileOnly(seed);
     return seed;
   }
 
   public save(): void {
-    this.persist(this.state);
+    this.persistFileOnly(this.state);
+    if (isPostgresConfigured()) {
+      queuePostgresSync(this.state);
+    }
   }
 
-  private persist(data: StoreState): void {
+  private persistFileOnly(data: StoreState): void {
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });

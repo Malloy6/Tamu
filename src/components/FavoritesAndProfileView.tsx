@@ -3,6 +3,7 @@ import {
   Bell,
   HelpCircle,
   LogIn,
+  LogOut,
   MapPin,
   Plus,
   ShieldCheck,
@@ -14,8 +15,10 @@ import {
 } from 'lucide-react';
 import { useApp, type PortalTab } from '../context/AppContext';
 import { formatKES, normalizeKenyanPhone } from '../shared/domain';
+import type { LatLngCoords } from '../shared/types';
 import { cn } from '../utils/cn';
 import { MenuItemCard, RestaurantCard } from './Cards';
+import { PreciseLocationPicker } from './MapsComponents';
 
 export function FavoritesView() {
   const {
@@ -98,7 +101,9 @@ export function FavoritesView() {
 export function ProfileView() {
   const {
     authUser,
+    authToken,
     setSession,
+    setPortalSession,
     savedAddresses,
     addSavedAddress,
     removeSavedAddress,
@@ -118,6 +123,11 @@ export function ProfileView() {
   const [newAddrLabel, setNewAddrLabel] = useState('');
   const [newAddrZoneId, setNewAddrZoneId] = useState(zones[0]?.id || 'z-kilimani');
   const [newAddrStreet, setNewAddrStreet] = useState('');
+  const [newAddrCoords, setNewAddrCoords] = useState<LatLngCoords>(
+    zones[0]?.coordinates || { lat: -1.2898, lng: 36.7879 },
+  );
+  const [newAddrPlaceId, setNewAddrPlaceId] = useState<string | undefined>(undefined);
+  const [showPinPicker, setShowPinPicker] = useState(false);
   const [mpesaDraft, setMpesaDraft] = useState(defaultMpesaPhone);
 
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -142,11 +152,15 @@ export function ProfileView() {
       town: z.town,
       estate: z.estate,
       streetDetails: newAddrStreet.trim(),
+      coordinates: newAddrCoords,
+      placeId: newAddrPlaceId,
       isDefault: savedAddresses.length === 0,
     });
     setNewAddrLabel('');
     setNewAddrStreet('');
-    showToast('Delivery address saved');
+    setNewAddrPlaceId(undefined);
+    setShowPinPicker(false);
+    showToast('Delivery address with GPS pin saved');
   };
 
   const handleSaveMpesa = (e: React.FormEvent) => {
@@ -178,9 +192,17 @@ export function ProfileView() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Authentication failed.');
-      setSession(data.user, data.token);
+      const userRole = data.user?.role;
       setAuthPassword('');
-      showToast(`Signed in as ${data.user.name}`);
+      if (userRole === 'restaurant' || userRole === 'rider' || userRole === 'admin') {
+        setPortalSession(userRole, { user: data.user, token: data.token });
+        setActivePortal(userRole);
+        setActiveSection('portals');
+        showToast(`Signed in as ${data.user.name}`);
+      } else {
+        setSession(data.user, data.token);
+        showToast(`Signed in as ${data.user.name}`);
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign in.');
     }
@@ -231,18 +253,33 @@ export function ProfileView() {
         <div className="lg:col-span-5 space-y-6">
           {/* Customer Profile Card */}
           <div className="bg-white border border-[#E6E4DF] rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-[#141413] text-[#E5A00D] flex items-center justify-center">
-                <User className="w-6 h-6" />
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-xl bg-[#141413] text-[#E5A00D] flex items-center justify-center">
+                  <User className="w-6 h-6" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[#141413]">
+                    {authUser?.name || 'Guest Customer'}
+                  </h2>
+                  <p className="text-xs text-[#615F59]">
+                    {authUser ? `${authUser.email} · ${authUser.phone}` : 'Browsing as guest'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="font-display text-lg font-bold text-[#141413]">
-                  {authUser?.name || 'Guest Customer'}
-                </h2>
-                <p className="text-xs text-[#615F59]">
-                  {authUser?.email} · {authUser?.phone}
-                </p>
-              </div>
+              {authToken && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSession(null, null);
+                    showToast('Signed out of customer account');
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-[#E6E4DF] text-xs font-semibold text-[#5C5A55] hover:text-[#141413] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              )}
             </div>
 
             {/* Sign In / Switch Account Form */}
@@ -250,7 +287,7 @@ export function ProfileView() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[#141413] flex items-center gap-1.5">
                   <LogIn className="w-3.5 h-3.5 text-[#D97706]" />
-                  {authMode === 'login' ? 'Sign in to customer account' : 'Create new account'}
+                  {authMode === 'login' ? 'Sign in to your account' : 'Create new account'}
                 </span>
                 <button
                   type="button"
@@ -388,6 +425,11 @@ export function ProfileView() {
                     </p>
                     <p className="text-xs text-[#615F59]">
                       {addr.estate}, {addr.county} — {addr.streetDetails}
+                      {addr.coordinates && (
+                        <span className="ml-2 font-mono text-[10px] text-[#8C8881]">
+                          ({addr.coordinates.lat.toFixed(4)}, {addr.coordinates.lng.toFixed(4)})
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -413,42 +455,76 @@ export function ProfileView() {
               ))}
             </div>
 
-            <form onSubmit={handleAddAddress} className="pt-3 border-t border-[#F0EDE6] grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <input
-                type="text"
-                placeholder="Label (e.g. Studio)"
-                value={newAddrLabel}
-                onChange={(e) => setNewAddrLabel(e.target.value)}
-                className="rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs"
-              />
-              <select
-                aria-label="Address estate"
-                value={newAddrZoneId}
-                onChange={(e) => setNewAddrZoneId(e.target.value)}
-                className="rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs bg-white"
-              >
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.estate}, {z.county}
-                  </option>
-                ))}
-              </select>
-              <div className="flex gap-2">
+            <form onSubmit={handleAddAddress} className="pt-3 border-t border-[#F0EDE6] space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#141413]">
+                  Add address & exact pin
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPinPicker((s) => !s)}
+                  className="text-xs font-semibold text-[#B45309] underline cursor-pointer"
+                >
+                  {showPinPicker ? 'Hide map pin picker' : 'Set GPS / map pin'}
+                </button>
+              </div>
+
+              {showPinPicker && (
+                <PreciseLocationPicker
+                  value={newAddrCoords}
+                  zones={zones}
+                  heightClassName="h-[190px]"
+                  onSelect={(sel) => {
+                    setNewAddrCoords(sel.coordinates);
+                    if (sel.streetDetails) setNewAddrStreet(sel.streetDetails);
+                    if (sel.placeId) setNewAddrPlaceId(sel.placeId);
+                    if (sel.matchedZone) setNewAddrZoneId(sel.matchedZone.id);
+                  }}
+                />
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
                   type="text"
-                  placeholder="Street & Apt"
-                  value={newAddrStreet}
-                  onChange={(e) => setNewAddrStreet(e.target.value)}
-                  className="flex-1 rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs"
+                  placeholder="Label (e.g. Studio)"
+                  value={newAddrLabel}
+                  onChange={(e) => setNewAddrLabel(e.target.value)}
+                  className="rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs"
                 />
-                <button
-                  type="submit"
-                  aria-label="Add delivery address"
-                  className="px-3 py-2 rounded-xl bg-[#141413] text-[#FAF9F6] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                <select
+                  aria-label="Address estate"
+                  value={newAddrZoneId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setNewAddrZoneId(id);
+                    const z = zones.find((x) => x.id === id);
+                    if (z?.coordinates) setNewAddrCoords(z.coordinates);
+                  }}
+                  className="rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs bg-white"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Add
-                </button>
+                  {zones.map((z) => (
+                    <option key={z.id} value={z.id}>
+                      {z.estate}, {z.county}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Street & Apt"
+                    value={newAddrStreet}
+                    onChange={(e) => setNewAddrStreet(e.target.value)}
+                    className="flex-1 rounded-xl border border-[#E6E4DF] px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    aria-label="Add delivery address"
+                    className="px-3 py-2 rounded-xl bg-[#141413] text-[#FAF9F6] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add
+                  </button>
+                </div>
               </div>
             </form>
           </div>

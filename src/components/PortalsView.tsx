@@ -1,13 +1,14 @@
 import React from 'react';
-import { ArrowLeft, ShieldCheck, Store, Truck } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Lock, ShieldCheck, Store, Truck } from 'lucide-react';
 import { useApp, type PortalTab } from '../context/AppContext';
 import { cn } from '../utils/cn';
 import { AdminDashboard } from './AdminDashboard';
+import { PortalAuthGate } from './PortalAuthGate';
 import { RestaurantPortal } from './RestaurantPortal';
 import { RiderPortal } from './RiderPortal';
 
 export function PortalsView() {
-  const { activePortal, setActivePortal, setActiveSection } = useApp();
+  const { activePortal, setActivePortal, setActiveSection, portalSessions } = useApp();
 
   const portals: Array<{
     id: PortalTab;
@@ -18,6 +19,8 @@ export function PortalsView() {
     { id: 'rider', label: 'Rider Courier', icon: Truck },
     { id: 'admin', label: 'Admin Operations', icon: ShieldCheck },
   ];
+
+  const activeSession = portalSessions[activePortal];
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 pb-24 md:pb-14">
@@ -37,6 +40,7 @@ export function PortalsView() {
           {portals.map((p) => {
             const Icon = p.icon;
             const active = activePortal === p.id;
+            const signedIn = Boolean(portalSessions[p.id]);
             return (
               <button
                 key={p.id}
@@ -49,15 +53,38 @@ export function PortalsView() {
               >
                 <Icon className={cn('w-3.5 h-3.5', active ? 'text-[#E5A00D]' : '')} />
                 <span>{p.label}</span>
+                {signedIn ? (
+                  <CheckCircle2
+                    aria-label="Signed in"
+                    className={cn(
+                      'w-3 h-3',
+                      active ? 'text-[#4ADE80]' : 'text-[#15803D]',
+                    )}
+                  />
+                ) : (
+                  <Lock
+                    aria-label="Sign in required"
+                    className={cn(
+                      'w-3 h-3 opacity-60',
+                      active ? 'text-[#A8A49C]' : 'text-[#615F59]',
+                    )}
+                  />
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {activePortal === 'restaurant' && <RestaurantPortal />}
-      {activePortal === 'rider' && <RiderPortal />}
-      {activePortal === 'admin' && <AdminDashboard />}
+      {!activeSession ? (
+        <PortalAuthGate portal={activePortal} />
+      ) : (
+        <>
+          {activePortal === 'restaurant' && <RestaurantPortal />}
+          {activePortal === 'rider' && <RiderPortal />}
+          {activePortal === 'admin' && <AdminDashboard />}
+        </>
+      )}
     </div>
   );
 }
