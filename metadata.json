@@ -1,0 +1,6 @@
+{
+  "name": "Tamu — Curated Kenyan Food Delivery",
+  "description": "Premium food discovery, artisanal restaurant ordering, M-Pesa STK Push checkout, live order tracking, and operator dashboards across Nairobi and Kenya.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
